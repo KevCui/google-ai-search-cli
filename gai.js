@@ -29,9 +29,7 @@ async function main() {
   const { launchPersistentContext } = await import('cloakbrowser');
   const browser = await launchPersistentContext({
     headless: headless,
-    userDataDir: userDataDir,
-    dumpio: false,
-    logger: { isEnabled: () => false }
+    userDataDir: userDataDir
   });
   const page = await browser.newPage();
 

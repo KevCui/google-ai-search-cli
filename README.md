@@ -22,6 +22,13 @@
 npm i playwright-core cloakbrowser node-html-markdown diff
 ```
 
+- Hide cloakbrowser welcome message:
+
+```bash
+mkdir -p ~/.cloakbrowser
+echo 9999999999 > ~/.cloakbrowser/.welcome_shown
+```
+
 ## Usage
 
 ```bash
