@@ -12,21 +12,14 @@
 ## Dependency
 
 - [playwright-core](https://github.com/microsoft/playwright)
-- [cloakbrowser](https://github.com/CloakHQ/CloakBrowser)
+- [patchright](https://github.com/Kaliiiiiiiiii-Vinyzu/patchright)
 - [node-html-markdown](https://github.com/crosstype/node-html-markdown)
 - [jsdiff](https://github.com/kpdecker/jsdiff)
 
 ## Installation
 
 ```bash
-npm i playwright-core cloakbrowser node-html-markdown diff
-```
-
-- Hide cloakbrowser welcome message:
-
-```bash
-mkdir -p ~/.cloakbrowser
-echo 9999999999 > ~/.cloakbrowser/.welcome_shown
+npm i playwright-core patchright node-html-markdown diff
 ```
 
 ## Usage

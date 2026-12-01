@@ -1,7 +1,5 @@
 #!/usr/bin/env node
 
-process.env.CLOAKBROWSER_AUTO_UPDATE = 'false';
-
 const { NodeHtmlMarkdown } = require('node-html-markdown');
 const { diffWords } = require('diff');
 
@@ -11,7 +9,8 @@ const textMessage = '.pWvJNd';
 const userDataDir = __dirname + '/.google-search';
 const footer = '[data-xid="Gd7Hsc"]';
 const timer = 500;
-const timeout = 30000;
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function getDiffMarkdown(previous, currrent) {
   const diffResult = diffWords(previous, currrent);
@@ -26,36 +25,40 @@ function getDiffMarkdown(previous, currrent) {
 }
 
 async function main() {
-  const { launchPersistentContext } = await import('cloakbrowser');
-  const browser = await launchPersistentContext({
-    headless: headless,
-    userDataDir: userDataDir
+  const { chromium } = await import('patchright');
+  const context = await chromium.launchPersistentContext(userDataDir, {
+    channel: "chrome",
+    headless,
+    viewport: null,
+    userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36"
   });
-  const page = await browser.newPage();
+  const page = context.pages()[0] ?? (await context.newPage());
 
-  // Start page
   await page.goto(url, { waitUntil: 'domcontentloaded' });
 
-  // Get reply
-  let previousMarkdown= '';
+  let previousMarkdown = '';
   while (true) {
     const stop = page.locator(footer);
     const currentHtml = await page.locator(textMessage).evaluate((el) => {
       const clone = el.cloneNode(true);
-      clone.querySelectorAll('[data-xid="Gd7Hsc"], .rBl3me, .RZmtDe, .NMq1me').forEach(node => node.remove());
+      clone.querySelectorAll('[data-xid="Gd7Hsc"], .rBl3me, .RZmtDe, .NMq1me').forEach((node) => node.remove());
       return clone.innerHTML;
     });
+
     const currentMarkdown = NodeHtmlMarkdown.translate(currentHtml)
       .replace(/^(\s*\d+)\.\s/gm, '$1. ');
 
-    if (currentMarkdown !== previousMarkdown ) {
-      markdown = getDiffMarkdown(previousMarkdown, currentMarkdown)
-      markdown && console.log(markdown);
-      previousMarkdown= currentMarkdown;
+    if (currentMarkdown !== previousMarkdown) {
+      const markdown = getDiffMarkdown(previousMarkdown, currentMarkdown);
+      if (markdown) console.log(markdown);
+      previousMarkdown = currentMarkdown;
     }
 
-    await stop.count() > 0 && process.exit(0)
-    await page.waitForTimeout(timer);
+    if ((await stop.count()) > 0) {
+      await context.close();
+      process.exit(0);
+    }
+    await sleep(timer);
   }
 }
 
