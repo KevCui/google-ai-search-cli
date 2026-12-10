@@ -1,6 +1,4 @@
 __pycache__
-.headless-chromium
 node_modules
 package.json
 package-lock.json
-.google-search/*

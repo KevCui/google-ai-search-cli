@@ -12,14 +12,15 @@
 ## Dependency
 
 - [playwright-core](https://github.com/microsoft/playwright)
-- [patchright](https://github.com/Kaliiiiiiiiii-Vinyzu/patchright)
+- [camoufox](https://www.npmjs.com/package/camoufox)
 - [node-html-markdown](https://github.com/crosstype/node-html-markdown)
 - [jsdiff](https://github.com/kpdecker/jsdiff)
 
 ## Installation
 
 ```bash
-npm i playwright-core patchright node-html-markdown diff
+npm i playwright-core camoufox node-html-markdown diff
+npx camoufox fetch
 ```
 
 ## Usage
