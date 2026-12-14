@@ -6,19 +6,13 @@
  *
  * Usage:
  *   node gai.js "your query"
- *   node gai.js --stop
- *
- * Speed improvement:
- *   - The first run spawns a detached Camoufox server (cold start)
- *   - Later runs reuse it over Playwright's websocket protocol and keep the
- *     browser cache warm
- *   - Use --stop to close the server
  *
  * Env:
  *   HEADLESS=false              show the browser (default: headless)
  *   HEADLESS=virtual            headed Firefox on a private Xvfb display (Linux)
  *   HEADLESS=virtual-gpu        headed Firefox on a private Xorg display (Linux)
  *   GAI_OS=linux|macos|windows  OS to spoof (default: the host's)
+ *   GAI_PROFILE_DIR=path        persistent Camoufox profile (default: .google-search)
  *   GAI_BLOCK=0                 disable asset blocking (default: enabled)
  *   GAI_DEBOUNCE_MS=60          in-page mutation debounce
  *   GAI_TIMEOUT_MS=120000       overall timeout
@@ -27,9 +21,7 @@
  */
 
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
-const { spawn } = require('child_process');
 const { NodeHtmlMarkdown } = require('node-html-markdown');
 const { diffWords } = require('diff');
 
@@ -53,8 +45,7 @@ const debounceMs = Number(process.env.GAI_DEBOUNCE_MS) || 60;
 const overallTimeoutMs = Number(process.env.GAI_TIMEOUT_MS) || 120000;
 const assetBlockingEnabled = process.env.GAI_BLOCK !== '0';
 
-const projectKey = __dirname.replace(/[^a-zA-Z0-9]+/g, '-').replace(/^-|-$/g, '').slice(-80);
-const serverStateFile = path.join(os.tmpdir(), 'gai-server-' + projectKey + '.json');
+const profileDir = process.env.GAI_PROFILE_DIR || path.join(__dirname, '.google-search');
 
 const BLOCKED_ASSET = /\.(png|jpe?g|gif|webp|svg|ico|woff2?|ttf|otf|mp4|webm|mp3)(\?|#|$)/i;
 
@@ -63,11 +54,8 @@ const startedAt = Date.now();
 
 let previousMarkdown = '';
 let finished = false;
-let cleanup = async () => {};
 
 const log = (...args) => debug && console.error(`[gai +${Date.now() - startedAt}ms]`, ...args);
-
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const getDiffMarkdown = (previous, current) =>
   diffWords(previous, current).reduce((s, p) => s + (p.added ? p.value : ''), '');
@@ -125,193 +113,116 @@ const extractHtml = ({ sel, junk }) => {
 const camoufoxOptions = {
   headless,
   os: spoofOs,
+  exclude_addons: ['UBO'],
+  firefox_user_prefs: {
+    'browser.sessionstore.resume_from_crash': false,
+    'browser.startup.page': 0,
+    'browser.newtabpage.enabled': false,
+    'browser.shell.checkDefaultBrowser': false,
+    'toolkit.telemetry.enabled': false,
+    'datareporting.policy.dataSubmissionEnabled': false,
+    'app.update.auto': false,
+    'network.captive-portal-service.enabled': false,
+    'network.connectivity-service.enabled': false,
+  },
   enable_cache: true,
+  telemetry: false,
+  persistent_context: true,
+  user_data_dir: profileDir,
+  viewport: null,
   ...(process.env.GAI_CAMOUFOX_DEBUG === '1' ? { debug: true } : {}),
 };
 
-const readServerState = () => {
-  try {
-    const state = JSON.parse(fs.readFileSync(serverStateFile, 'utf8'));
-    if (state?.pid && state?.wsEndpoint) return state;
-  } catch {}
-  return null;
-};
-
-const isProcessAlive = (pid) => {
-  try { process.kill(pid, 0); return true; } catch { return false; }
-};
-
-const connectToServer = (firefox, endpoint) =>
-  firefox.connect(endpoint, { timeout: 3000 }).catch(() => null);
-
-const ensureWarmBrowser = async (firefox) => {
-  const state = readServerState();
-  if (state && isProcessAlive(state.pid)) {
-    const browser = await connectToServer(firefox, state.wsEndpoint);
-    if (browser) { log(`reusing warm server on port ${state.port || '?'}`); return browser; }
-    log('warm server state is stale, restarting');
-  }
-  if (state && isProcessAlive(state.pid)) await killServer(state.pid);
-  try { fs.unlinkSync(serverStateFile); } catch {}
-
-  log('spawning warm Camoufox server');
-  try {
-    const childEnv = { ...process.env,
-      GAI_TIMEOUT_MS: String(overallTimeoutMs),
-      GAI_DEBOUNCE_MS: String(debounceMs),
-    };
-    const child = spawn(process.execPath, [__filename, '--serve'], {
-      detached: true, stdio: 'ignore', windowsHide: true, env: childEnv,
-    });
-    child.unref();
-  } catch (err) { log('failed to spawn warm server:', err.message); return null; }
-
-  const deadline = Date.now() + 30000;
-  while (Date.now() < deadline) {
-    await sleep(200);
-    const next = readServerState();
-    if (next && isProcessAlive(next.pid)) {
-      const browser = await connectToServer(firefox, next.wsEndpoint);
-      if (browser) { log(`warm server ready at ${next.wsEndpoint}`); return browser; }
-    }
-  }
-
-  log('warm server did not become ready in time');
-  return null;
-};
-
-const writeServerState = (wsEndpoint) => {
-  const match = /:(\d+)\//.exec(wsEndpoint);
-  fs.writeFileSync(serverStateFile, JSON.stringify({
-    pid: process.pid,
-    port: match ? Number(match[1]) : null,
-    wsEndpoint,
-    startedAt: Date.now(),
-  }));
-};
-
-const serve = async () => {
-  const { launchServer } = await import('camoufox');
-
-  const server = await launchServer({ ...camoufoxOptions, port: 0, ws_path: 'gai' });
-  const wsEndpoint = server.wsEndpoint();
-  writeServerState(wsEndpoint);
-  console.log(`camoufox server listening on ${wsEndpoint}`);
-
-  const shutdown = async () => {
-    try { await server.close(); } catch {}
-    try { fs.unlinkSync(serverStateFile); } catch {}
-    process.exit(0);
-  };
-  process.on('SIGINT', shutdown);
-  process.on('SIGTERM', shutdown);
-};
-
-const killServer = async (pid) => {
-  try { process.kill(process.platform === 'win32' ? pid : -pid, 'SIGTERM'); } catch {
-    try { process.kill(pid, 'SIGTERM'); } catch {}
-  }
-  const deadline = Date.now() + 10000;
-  while (Date.now() < deadline && isProcessAlive(pid)) await sleep(100);
-};
-
-const stopWarmServer = async () => {
-  const state = readServerState();
-  if (!state || !isProcessAlive(state.pid)) {
-    try { fs.unlinkSync(serverStateFile); } catch {}
-    console.log('no warm server running');
-    return;
-  }
-
-  await killServer(state.pid);
-  try { fs.unlinkSync(serverStateFile); } catch {}
-  console.log(`stopped warm server (pid ${state.pid})`);
-};
 
 const enableAssetBlocking = async (page) => {
   if (!assetBlockingEnabled) return;
   try {
-    await page.route('**/*', (route) =>
-      BLOCKED_ASSET.test(route.request().url()) ? route.abort() : route.continue()
-    );
+    await page.route(BLOCKED_ASSET, (route) => route.abort());
     log('asset blocking enabled');
   } catch (err) {
     log('asset blocking unavailable:', err.message);
   }
 };
 
+const importCamoufox = async () => {
+  const emitWarning = process.emitWarning;
+  process.emitWarning = (warning, ...args) => {
+    const code = warning?.code ?? (typeof args[0] === 'object' ? args[0]?.code : args[1]);
+    if (code === 'CAMOUFOX_RENAMED') return;
+    emitWarning.call(process, warning, ...args);
+  };
+  try {
+    return await import('camoufox');
+  } finally {
+    process.emitWarning = emitWarning;
+  }
+};
+
 const openPage = async () => {
-  const { firefox } = await import('playwright-core');
+  const { Camoufox } = await importCamoufox();
 
-  const browser = await ensureWarmBrowser(firefox);
-  if (!browser) throw new Error('warm Camoufox server unavailable: install it with `npx camoufox fetch`');
+  fs.mkdirSync(profileDir, { recursive: true });
+  let context;
+  try {
+    context = await Camoufox(camoufoxOptions);
+  } catch (err) {
+    throw new Error(`could not open the persistent profile ${profileDir}: ${err.message}`);
+  }
 
-  const context = await browser.newContext({ viewport: null }).catch(e => { throw new Error('newContext timeout: ' + e.message); });
-  const page = await context.newPage().catch(e => { throw new Error('newPage timeout: ' + e.message); });
+  const page = context.pages()[0] || await context.newPage();
   await enableAssetBlocking(page);
   return {
     page,
-    close: async () => { await context.close().catch(() => {}); await browser.close().catch(() => {}); },
+    close: async () => { await context.close().catch(() => {}); },
   };
 };
 
 const main = async () => {
   const opened = await openPage();
-  cleanup = opened.close;
-  const { page } = opened;
-
-  const deadline = Date.now() + overallTimeoutMs;
-  const remaining = (min) => Math.max(min, deadline - Date.now());
-
-  const navStarted = Date.now();
-  await page.goto('https://www.google.com/search?udm=50&hl=en&q=' + encodeURIComponent(query), {
-    waitUntil: 'domcontentloaded',
-    timeout: remaining(5000),
-  });
-  log(`navigation complete (${Date.now() - navStarted}ms)`);
-
-  await page.waitForSelector(textMessage, { timeout: remaining(5000), state: 'attached' });
-  log('answer container ready');
-
-  await page.exposeFunction('__gaiPush', (html) => renderHtml(html));
-  await page.evaluate(installObserver, { sel: textMessage, junk, debounceMs });
-
-  let timedOut = false;
   try {
-    await page.waitForSelector(footer, { timeout: remaining(1000), state: 'attached' });
-  } catch {
-    timedOut = true;
-    console.error('warning: footer not found before timeout; dumping partial answer');
+    const { page } = opened;
+    const deadline = Date.now() + overallTimeoutMs;
+    const remaining = (min) => Math.max(min, deadline - Date.now());
+
+    const navStarted = Date.now();
+    await page.goto('https://www.google.com/search?udm=50&hl=en&q=' + encodeURIComponent(query), {
+      waitUntil: 'domcontentloaded',
+      timeout: remaining(5000),
+    });
+    log(`navigation complete (${Date.now() - navStarted}ms)`);
+
+    await page.waitForSelector(textMessage, { timeout: remaining(5000), state: 'attached' });
+    log('answer container ready');
+
+    await page.exposeFunction('__gaiPush', (html) => renderHtml(html));
+    await page.evaluate(installObserver, { sel: textMessage, junk, debounceMs });
+
+    let footerSeen = true;
+    try {
+      await page.waitForSelector(footer, { timeout: remaining(1000), state: 'attached' });
+    } catch {
+      footerSeen = false;
+      console.error('warning: footer not found before timeout; dumping partial answer');
+    }
+    log(footerSeen ? 'footer seen' : 'finished (partial)');
+
+    const html = await page.evaluate(extractHtml, { sel: textMessage, junk }).catch(() => '');
+    renderHtml(html);
+    finished = true;
+  } finally {
+    await opened.close();
   }
-  log(timedOut ? 'finished (partial)' : 'footer seen');
-
-  const html = await page.evaluate(extractHtml, { sel: textMessage, junk }).catch(() => '');
-  renderHtml(html);
-  finished = true;
-
-  cleanup = async () => {};
-  await opened.close();
   log(`total ${Date.now() - startedAt}ms`);
-  process.exit(0);
 };
 
-if (query === '--stop') {
-  stopWarmServer().catch((err) => {
-    console.error(err);
-    process.exit(1);
-  });
-} else if (query === '--serve') {
-  serve().catch((err) => {
-    console.error(err && err.stack ? err.stack : err);
-    process.exit(1);
-  });
-} else if (!query) {
-  console.error('usage: gai "<query>"  |  gai --stop');
+if (!query) {
+  console.error('usage: gai "<query>"');
   process.exit(1);
-} else {
-  main().catch(async (err) => {
+}
+
+main()
+  .then(() => process.exit(0))
+  .catch((err) => {
     console.error(err && err.stack ? err.stack : err);
-    await cleanup().catch(() => {});
     process.exit(1);
   });
-}
